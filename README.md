@@ -248,6 +248,65 @@ it makes the two-dimensional interpolator interface uniform (the thin plate inte
 and it is also compatible with the standard gnuplot surface plot data format. So if you read three columns from a file that can be plotted
 with gnuplot's `splot` command, these three columns can be passed into the interpolator directly.
 
+#### Data Ordering
+
+The 1D interpolators and the 2D regular grid interpolators (Bilinear, Bicubic, and Nearest Neighbor) require the
+coordinates to be **strictly increasing**. For 1D data, the x values must be sorted in ascending order with no duplicates.
+For 2D grid data, the x values must be the outer (slowly varying) coordinate and the y values the inner (quickly varying)
+coordinate, and both must be ascending. For example, a 2x3 grid is given as
+
+```
+x: 1 1 1 2 2 2
+y: 5 6 7 5 6 7
+```
+
+The data is not checked. Descending, unsorted, or duplicate coordinates will give incorrect results (often 0 everywhere)
+and may read out of bounds, so sort your data before calling `setData`.
+
+The Thin Plate Spline and Linear Delaunay interpolators work with scattered points and do not require any ordering.
+
+#### Out-of-Bounds and NaN Queries
+
+By default, the interpolators do not extrapolate. A query outside the data returns 0. Points exactly on the boundary are
+inside. What counts as "outside" depends on the method:
+
+- 1D interpolators: below the first x value or above the last.
+- Bilinear, Bicubic, and Nearest Neighbor: outside the grid.
+- Thin Plate Spline: outside the bounding box of the data points.
+- Linear Delaunay: outside the convex hull of the data points (i.e. not in any triangle).
+
+You can change the value returned outside the data, or turn on extrapolation:
+
+```C++
+_1D::CubicSplineInterpolator<double> interp(x, y);
+
+interp.setOutOfBoundsValue(-1);  // return -1 outside the data
+interp.setOutOfBoundsNaN();      // return quiet NaN outside the data
+interp.enableExtrapolation();    // extrapolate outside the data
+interp.setOutOfBoundsValue(0);   // back to the default
+```
+
+The last call wins: `setOutOfBoundsValue()` and `setOutOfBoundsNaN()` turn extrapolation off. `setOutOfBoundsNaN()` does not
+compile for types without a quiet NaN (e.g. `int`); use `setOutOfBoundsValue()` instead. Copies of an interpolator,
+including the copy made by `AnyInterpolator`, keep its settings. `AnyInterpolator` does not provide these methods, so
+configure the interpolator before wrapping it.
+
+How each method extrapolates:
+
+- Linear: continues the first or last segment.
+- Cubic Spline and Monotonic: continue in a straight line with the slope at the first or last point. (Extending the end
+  cubic grows quickly, and would break the monotonic interpolator's monotonicity.)
+- Bilinear and Bicubic: continue the edge patch. Bicubic patches are cubic, so the result is only reliable close to the grid.
+- Nearest Neighbor: returns the value at the nearest point on the edge of the grid.
+- Thin Plate Spline: the spline is defined everywhere, so it is simply evaluated. It is only reliable close to the data.
+- Linear Delaunay: cannot extrapolate. Calling `enableExtrapolation()` on it is a compile error.
+
+`derivative()` and `integral()` (Cubic Spline) are not affected by these settings. `derivative()` returns 0 outside the
+data and `integral()` only integrates over the part of the range inside the data.
+
+The result of a query with a NaN coordinate is **unspecified** and may differ between interpolators (it may be NaN,
+0, or a data value). Check for NaN before calling the interpolator if it matters.
+
 ## Interpolation Methods
 
 Each interpolation method is implemented as a class that is templated on the data type. All one-dimensional

@@ -14,6 +14,8 @@
 #include <type_traits>
 #include <vector>
 
+#include "../../Utils/OutOfBounds.hpp"
+
 namespace _1D {
 
 /** @class
@@ -33,7 +35,11 @@ struct RealTypeOf<T<R>> {
 };
 
 template <class Derived, typename Real = typename RealTypeOf<Derived>::type>
-class InterpolatorBase {
+class InterpolatorBase
+    : public libInterpolate::Utils::OutOfBoundsSettings<Derived, Real> {
+    using OutOfBoundsSettings =
+        libInterpolate::Utils::OutOfBoundsSettings<Derived, Real>;
+
    public:
     using VectorType = Eigen::Matrix<Real, Eigen::Dynamic, 1>;
     using MapType = Eigen::Map<const VectorType>;
@@ -54,15 +60,27 @@ class InterpolatorBase {
 
     InterpolatorBase() {}
 
+    // Make a view for a copy. If rhs's view points at rhs's own data, point at
+    // our copy of it. Otherwise rhs was set with setUnsafeDataReference(), so
+    // share the reference.
+    static MapType* copyView(const std::unique_ptr<MapType>& rhsView,
+                             const std::vector<Real>& rhsData,
+                             const std::vector<Real>& data) {
+        if (!rhsView) return nullptr;
+        if (rhsView->data() == rhsData.data())
+            return new MapType(data.data(), data.size());
+        return new MapType(rhsView->data(), rhsView->size());
+    }
+
     // copy constructor
     // we only want to initialize x and y views if the object
     // we are copying from is initialized.
     InterpolatorBase(const InterpolatorBase& rhs)
-        : xData(rhs.xData),
+        : OutOfBoundsSettings(rhs),
+          xData(rhs.xData),
           yData(rhs.yData),
-          xView(rhs.xView ? new MapType(xData.data(), xData.size()) : nullptr),
-          yView(rhs.xView ? new MapType(yData.data(), yData.size()) : nullptr) {
-    }
+          xView(copyView(rhs.xView, rhs.xData, xData)),
+          yView(copyView(rhs.yView, rhs.yData, yData)) {}
 
     // we use the copy-swap idiom for copy assignment
     friend void swap(InterpolatorBase& lhs, InterpolatorBase& rhs) {
@@ -70,6 +88,8 @@ class InterpolatorBase {
         std::swap(lhs.yData, rhs.yData);
         std::swap(lhs.xView, rhs.xView);
         std::swap(lhs.yView, rhs.yView);
+        std::swap(static_cast<OutOfBoundsSettings&>(lhs),
+                  static_cast<OutOfBoundsSettings&>(rhs));
     }
 
     InterpolatorBase& operator=(InterpolatorBase rhs) {
@@ -95,6 +115,9 @@ class InterpolatorBase {
      * Modifying the data after setting the interpolator references is undefined
      * behavior as some interpolators do some setup work that will be negated
      * when the data has changed.
+     *
+     * The x values must be strictly increasing. This is not checked, and
+     * descending, unsorted, or duplicate values give incorrect results.
      */
     template <typename I>
     void setUnsafeDataReference(I n, const Real* x, const Real* y) {
@@ -117,6 +140,7 @@ class InterpolatorBase {
      * Set the data that will be interpolated from raw data pointers.
      *
      * The data pointed at by x and y will be *copied* into the interpolator.
+     * The x values must be strictly increasing (see setUnsafeDataReference).
      */
     template <typename I, typename X, typename Y>
     void setData(I n, const X* x, const Y* y) {

@@ -36,6 +36,8 @@ class CubicSplineInterpolator
         this->setData(x, y);
     }
 
+    static constexpr bool supports_extrapolation = true;
+
     CubicSplineInterpolator() : BASE() {}
 
     // copy constructor
@@ -76,8 +78,15 @@ Real CubicSplineInterpolator<Real>::operator()(Real x) const {
     const MapType& X = *(this->xView);
     const MapType& Y = *(this->yView);
 
-    // don't extrapolate at all
-    if (x < X(0) || x > X(X.size() - 1)) return 0;
+    if (x < X(0) || x > X(X.size() - 1)) {
+        if (!this->extrapolationEnabled()) return this->getOutOfBoundsValue();
+        // Continue in a straight line with the slope at the end point.
+        // Extending the end cubic blows up quickly. This is a natural spline
+        // (zero curvature at the ends), so the line joins it smoothly.
+        int n = X.size() - 1;
+        if (x < X(0)) return Y(0) + this->derivative(X(0)) * (x - X(0));
+        return Y(n) + this->derivative(X(n)) * (x - X(n));
+    }
 
     int i = this->get_index_to_right_of(x);
 
@@ -93,13 +102,15 @@ Real CubicSplineInterpolator<Real>::operator()(Real x) const {
 
 template <typename Real>
 Real CubicSplineInterpolator<Real>::derivative(Real x) const {
+    BASE::checkData();
+
     const MapType& X = *(this->xView);
     const MapType& Y = *(this->yView);
 
-    int i = this->get_index_to_right_of(x);
-
     // don't extrapolate at all
-    if (i <= 0 || i >= X.size()) return 0;
+    if (x < X(0) || x > X(X.size() - 1)) return 0;
+
+    int i = this->get_index_to_right_of(x);
 
     // this should be the same t as in the regular interpolation case
     Real t = (x - X(i - 1)) / (X(i) - X(i - 1));
@@ -114,7 +125,7 @@ Real CubicSplineInterpolator<Real>::derivative(Real x) const {
 
 template <class Real>
 Real CubicSplineInterpolator<Real>::integral(Real _a, Real _b) const {
-    if (this->xView->size() < 1) return 0;
+    BASE::checkData();
 
     const MapType& X = *(this->xView);
     const MapType& Y = *(this->yView);
@@ -128,6 +139,8 @@ Real CubicSplineInterpolator<Real>::integral(Real _a, Real _b) const {
     // no extrapolation
     _a = std::max(_a, X[0]);
     _b = std::min(_b, X[X.size() - 1]);
+    // the range is entirely outside the domain
+    if (_a > _b) return 0;
 
     int ai = this->get_index_to_right_of(_a);
     int bi = this->get_index_to_right_of(_b);

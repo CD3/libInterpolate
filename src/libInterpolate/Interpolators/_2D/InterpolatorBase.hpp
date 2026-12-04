@@ -15,6 +15,8 @@
 #include <memory>
 #include <vector>
 
+#include "../../Utils/OutOfBounds.hpp"
+
 namespace _2D {
 template <typename T>
 struct RealTypeOf {
@@ -39,7 +41,11 @@ struct RealTypeOf<T<B, R>> {
  * methods.
  */
 template <class Derived, typename Real = typename RealTypeOf<Derived>::type>
-class InterpolatorBase {
+class InterpolatorBase
+    : public libInterpolate::Utils::OutOfBoundsSettings<Derived, Real> {
+    using OutOfBoundsSettings =
+        libInterpolate::Utils::OutOfBoundsSettings<Derived, Real>;
+
    public:
     using VectorType = Eigen::Matrix<Real, Eigen::Dynamic, 1>;
     using MapType = Eigen::Map<const VectorType>;
@@ -71,13 +77,26 @@ class InterpolatorBase {
 
     InterpolatorBase() = default;
 
+    // Make a view for a copy. If rhs's view points at rhs's own data, point at
+    // our copy of it. Otherwise rhs was set with setUnsafeDataReference(), so
+    // share the reference.
+    static MapType* copyView(const std::unique_ptr<MapType>& rhsView,
+                             const std::vector<Real>& rhsData,
+                             const std::vector<Real>& data) {
+        if (!rhsView) return nullptr;
+        if (rhsView->data() == rhsData.data())
+            return new MapType(data.data(), data.size());
+        return new MapType(rhsView->data(), rhsView->size());
+    }
+
     InterpolatorBase(const InterpolatorBase& rhs)
-        : xData(rhs.xData),
+        : OutOfBoundsSettings(rhs),
+          xData(rhs.xData),
           yData(rhs.yData),
           zData(rhs.zData),
-          xView(rhs.xView ? new MapType(xData.data(), xData.size()) : nullptr),
-          yView(rhs.xView ? new MapType(yData.data(), yData.size()) : nullptr),
-          zView(rhs.zView ? new MapType(zData.data(), zData.size()) : nullptr) {
+          xView(copyView(rhs.xView, rhs.xData, xData)),
+          yView(copyView(rhs.yView, rhs.yData, yData)),
+          zView(copyView(rhs.zView, rhs.zData, zData)) {
         this->setup2DDataViews();
     }
 
@@ -92,6 +111,8 @@ class InterpolatorBase {
         std::swap(lhs.X, rhs.X);
         std::swap(lhs.Y, rhs.Y);
         std::swap(lhs.Z, rhs.Z);
+        std::swap(static_cast<OutOfBoundsSettings&>(lhs),
+                  static_cast<OutOfBoundsSettings&>(rhs));
     }
 
     InterpolatorBase& operator=(InterpolatorBase rhs) {
@@ -118,6 +139,13 @@ class InterpolatorBase {
      * Modifying the data after setting the interpolator references is undefined
      * behavior as some interpolators do some setup work that will be negated
      * when the data has changed.
+     *
+     * For the regular grid interpolators (Bilinear, Bicubic, NearestNeighbor),
+     * x must be the outer coordinate and y the inner coordinate, and both must
+     * be strictly increasing. This is not checked, and other orderings give
+     * incorrect results and may read out of bounds. Scattered data
+     * interpolators (ThinPlateSpline, LinearDelaunay) do not require any
+     * ordering.
      */
     template <typename I>
     void setUnsafeDataReference(I n, const Real* x, const Real* y,
@@ -175,7 +203,7 @@ class InterpolatorBase {
      * Reads data from x, y, and z arrays. Arrays should all be the same length
      * with each element corresponding to a data point. Basically, x[i], y[i],
      * and z[i] should correspond to the first, second, and third columns of a
-     * gnuplot file.
+     * gnuplot file. See setUnsafeDataReference for ordering requirements.
      */
     template <typename I, typename X, typename Y, typename Z>
     void setData(I n, const X* x, const Y* y, const Z* z) {
@@ -245,30 +273,40 @@ class InterpolatorBase {
         auto xrng = std::make_pair(X->data(),
                                    X->data() + X->size() * X->innerStride()) |
                     boost::adaptors::strided(X->innerStride());
-        auto iter_lower = boost::lower_bound(xrng, x) - 1;
-        auto iter_upper = iter_lower + 1;
-        Real lower = *(iter_lower);
-        Real upper = *(iter_upper);
-        if (abs(x - lower) < abs(x - upper)) {
-            return iter_lower - boost::begin(xrng);
-        }
-        return iter_upper - boost::begin(xrng);
+        return index_closest_to(xrng, x);
     }
     /**
      * Given an y value, returns the index i of the stored y data Y
      * that is closest to x
      */
     int get_y_index_closest_to(Real y) const {
-        // NOTE: X data is strided.
+        // NOTE: Y data is NOT strided
         auto yrng = std::make_pair(Y->data(), Y->data() + Y->size());
-        auto iter_lower = boost::lower_bound(yrng, y) - 1;
-        auto iter_upper = iter_lower + 1;
-        Real lower = *(iter_lower);
-        Real upper = *(iter_upper);
-        if (abs(y - lower) < abs(y - upper)) {
-            return iter_lower - boost::begin(yrng);
+        return index_closest_to(yrng, y);
+    }
+
+   private:
+    /**
+     * Returns the index of the element in the sorted range rng that is
+     * closest to v. Values below or above the range give the first or last
+     * index. Ties go to the upper element.
+     */
+    template <typename Range>
+    static int index_closest_to(const Range& rng, Real v) {
+        auto first = boost::begin(rng);
+        auto last = boost::end(rng);
+        auto iter_upper = boost::lower_bound(rng, v);
+        if (iter_upper == first) {
+            return 0;
         }
-        return iter_upper - boost::begin(yrng);
+        if (iter_upper == last) {
+            return static_cast<int>(last - first) - 1;
+        }
+        auto iter_lower = iter_upper - 1;
+        if (v - *iter_lower < *iter_upper - v) {
+            return iter_lower - first;
+        }
+        return iter_upper - first;
     }
 
    protected:
